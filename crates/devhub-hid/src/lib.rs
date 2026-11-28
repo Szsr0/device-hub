@@ -200,7 +200,7 @@ impl HubBackend for RealHub {
                 Err(e) => return Err(HubError::Io(format!("open {}: {e}", spec.name))),
             };
             drop(api);
-            let drv = self.make_driver(spec, dev, id)?;
+            let drv = self.make_driver(spec, dev, &path, id)?;
             let same = self
                 .paths
                 .lock()
@@ -236,6 +236,7 @@ impl RealHub {
         &self,
         spec: &registry::KnownDevice,
         dev: hidapi::HidDevice,
+        path: &std::ffi::CStr,
         id: &DeviceId,
     ) -> HubResult<Arc<dyn DeviceDriver>> {
         let name = self
@@ -289,7 +290,7 @@ impl RealHub {
             DriverKind::Walkplay => Arc::new(walkplay::open(dev, info)?),
             DriverKind::Atk => Arc::new(atk::open(dev, info, events)?),
             DriverKind::Lamzu => Arc::new(lamzu::open(dev, info, events)?),
-            DriverKind::KeychronM7 => Arc::new(keychron::open(dev, info)?),
+            DriverKind::KeychronM7 => Arc::new(keychron::open(dev, path.to_owned(), info)?),
             DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }

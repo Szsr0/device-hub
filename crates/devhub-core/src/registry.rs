@@ -52,6 +52,25 @@ const fn mf(
     }
 }
 
+const fn keychron_m7(pid: u16, transport: Transport) -> KnownDevice {
+    KnownDevice {
+        vid: 0x3434,
+        pid,
+        usage_page: Some(0x008C),
+        usage: Some(0x01),
+        kind: DeviceKind::Mouse,
+        vendor: "Keychron",
+        model: "keychron-m7-1k",
+        name: match transport {
+            Transport::Wired => "Keychron M7 (1K)",
+            _ => "Keychron 1K レシーバー",
+        },
+        transport,
+        driver: DriverKind::KeychronM7,
+        verified: false,
+    }
+}
+
 /// 対応表。新デバイスはここへ追加する。
 ///
 /// mouse.fit の PID は `https://www.mouse.fit/Config/env-models.json` (2026-11 取得) の
@@ -72,6 +91,10 @@ pub const KNOWN: &[KnownDevice] = &[
         driver: DriverKind::Xsyd,
         verified: true,
     },
+    // ---------------------------------------------------------------- Keychron M7 (1K)
+    keychron_m7(0xD044, Transport::Wired),
+    keychron_m7(0xD030, Transport::Wireless24G),
+    keychron_m7(0xD031, Transport::Wireless24G),
     // ---------------------------------------------------------------- マウス (mouse.fit)
     // HTS Plus Pro (PAW3955 版 JM_052_3955)。有線も report-8/EEPROM 経路 — 実機検証済。
     mf(

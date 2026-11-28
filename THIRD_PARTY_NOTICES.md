@@ -9,6 +9,13 @@ Device HUB bundles or derives from the following third-party works.
 | `vendor/gpui-pre`, `vendor/gpui-pre-windows` | Zed Industries | Apache-2.0 (`LICENSE-APACHE` in each source dir; `licenses/gpui-pre*-LICENSE-APACHE` in Windows packages) | GPUI fork with a GPU backdrop-filter patch; see `vendor/README.md` in the source tree |
 | Shader material adapted from gpui-liquid-glass | 1234igor | MIT (`licenses/gpui-liquid-glass-LICENSE-MIT`) | DirectX adaptation of revision `c002c4d3758f934fdfaf173e8214a24eb65a05cd` |
 
+## Protocol references
+
+The Keychron M7 (1K) driver uses factual HID packet layouts and device identifiers documented by
+[Engine for Keychron](https://github.com/ernestnurma/engine-for-keychron) (MIT)
+and public [Keychron Launcher protocol notes](https://github.com/impact112/keychronctl/blob/main/docs/PROTOCOL.md).
+See [docs/KEYCHRON_M7.md](docs/KEYCHRON_M7.md) for the scope of verification.
+
 ## Bundled fonts (`crates/device-hub/fonts/`)
 
 All embedded into `device-hub.exe` at build time.

@@ -72,6 +72,8 @@ pub enum DriverKind {
     Atk,
     /// www.lamzu.net / Aurora 系 (64B feature report、if2 FFFF:00)。
     Lamzu,
+    /// Keychron M7 1K (numbered feature reports).
+    KeychronM7,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }

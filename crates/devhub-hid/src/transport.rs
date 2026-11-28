@@ -174,6 +174,56 @@ impl Channel {
         }
     }
 
+    /// Windows の HID スタックが要求する最大長に揃えた numbered feature report。
+    pub fn send_numbered_feature(&self, report: u8, body: &[u8]) -> HubResult<()> {
+        let mut packet = [0u8; 65];
+        if body.len() >= packet.len() {
+            return Err(HubError::Invalid("HID feature report length".into()));
+        }
+        packet[0] = report;
+        packet[1..1 + body.len()].copy_from_slice(body);
+        match &self.inner {
+            Inner::Hid(dev) => dev
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .send_feature_report(&packet)
+                .map_err(|e| HubError::Io(format!("hid feature write: {e}"))),
+            #[cfg(test)]
+            Inner::Mock(m) => {
+                m.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .sent
+                    .push(packet.to_vec());
+                Ok(())
+            }
+        }
+    }
+
+    pub fn get_numbered_feature(&self, report: u8) -> HubResult<[u8; 65]> {
+        let mut packet = [0u8; 65];
+        packet[0] = report;
+        let n = match &self.inner {
+            Inner::Hid(dev) => dev
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get_feature_report(&mut packet)
+                .map_err(|e| HubError::Io(format!("hid feature read: {e}")))?,
+            #[cfg(test)]
+            Inner::Mock(m) => {
+                let mut io = m.lock().unwrap_or_else(|p| p.into_inner());
+                let reply = io.replies.pop_front()
+                    .ok_or_else(|| HubError::Protocol("mock: no feature reply".into()))?;
+                let n = reply.len().min(packet.len());
+                packet[..n].copy_from_slice(&reply[..n]);
+                n
+            }
+        };
+        if n < 2 {
+            return Err(HubError::Protocol("empty feature report".into()));
+        }
+        Ok(packet)
+    }
+
     /// 64B feature report を送る (report ID 0)。mouse.fit 系の全コマンドに使う。
     pub fn send_feature(&self, body: &[u8; 64]) -> HubResult<()> {
         match &self.inner {

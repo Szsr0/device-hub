@@ -4,6 +4,7 @@
 use crate::transport::Channel;
 use devhub_core::*;
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,11 +55,16 @@ const MEDIA_FUNCTIONS: [(MediaFn, u8); 6] = [
 const DPI_FUNCTIONS: [(DpiFn, u8); 3] = [(DpiFn::Cycle, 1), (DpiFn::Up, 2), (DpiFn::Down, 3)];
 
 pub(crate) struct KeychronDriver {
-    io: Mutex<Connection>,
+    io: Mutex<Option<Connection>>,
+    path: CString,
     info: DeviceInfo,
 }
 
-pub(crate) fn open(device: hidapi::HidDevice, mut info: DeviceInfo) -> HubResult<KeychronDriver> {
+pub(crate) fn open(
+    device: hidapi::HidDevice,
+    path: CString,
+    mut info: DeviceInfo,
+) -> HubResult<KeychronDriver> {
     let io = Connection {
         channel: Channel::open(device, 65, 65),
         wireless: info.transport == Transport::Wireless24G,
@@ -70,9 +76,58 @@ pub(crate) fn open(device: hidapi::HidDevice, mut info: DeviceInfo) -> HubResult
         info.dongle_firmware = io.read(SHORT, &[0x04, 0xaa], None).ok().and_then(firmware);
     }
     Ok(KeychronDriver {
-        io: Mutex::new(io),
+        io: Mutex::new(Some(io)),
+        path,
         info,
     })
+}
+
+impl KeychronDriver {
+    fn with_connection<T>(&self, operation: impl Fn(&Connection) -> HubResult<T>) -> HubResult<T> {
+        let mut io = self.io.lock().unwrap_or_else(|p| p.into_inner());
+        with_reconnect(&mut io, || self.reopen(), operation)
+    }
+
+    fn reopen(&self) -> HubResult<Connection> {
+        let device = crate::transport::open()?
+            .open_path(&self.path)
+            .map_err(|e| HubError::Io(format!("Keychron M7 HID reopen: {e}")))?;
+        let io = Connection {
+            channel: Channel::open(device, 65, 65),
+            wireless: self.info.transport == Transport::Wireless24G,
+        };
+        if io.wireless {
+            io.check_link()?;
+        }
+        Ok(io)
+    }
+}
+
+/// A reset can invalidate the HID handle while leaving the Windows device path
+/// unchanged. Each M7 write first reads the current value, so replaying an
+/// operation after a transport failure also checks whether it already applied.
+fn with_reconnect<C, T>(
+    connection: &mut Option<C>,
+    reopen: impl Fn() -> HubResult<C>,
+    operation: impl Fn(&C) -> HubResult<T>,
+) -> HubResult<T> {
+    let current = match connection {
+        Some(current) => current,
+        None => connection.insert(reopen()?),
+    };
+    let result = operation(current);
+    if !matches!(&result, Err(HubError::Io(_) | HubError::Disconnected)) {
+        return result;
+    }
+
+    // Release the old handle before opening the same interface again.
+    drop(connection.take());
+    let current = reopen()?;
+    let result = operation(&current);
+    if !matches!(&result, Err(HubError::Io(_) | HubError::Disconnected)) {
+        *connection = Some(current);
+    }
+    result
 }
 
 fn protocol_error(message: &str) -> HubError {
@@ -460,40 +515,40 @@ impl DeviceDriver for KeychronDriver {
     }
 
     fn read(&self) -> HubResult<DeviceState> {
-        let io = self.io.lock().unwrap_or_else(|p| p.into_inner());
-        if io.wireless {
-            io.check_link()?;
-        }
-        let profile = io.profile()?;
-        let mut settings = BTreeMap::new();
-        let rates = io.rates()?;
-        if let Some(&rate) = RATES.get(rates[io.slot()] as usize) {
-            settings.insert("polling_rate".into(), SettingValue::Choice(rate));
-        }
-        settings.insert("debounce".into(), SettingValue::Num(profile.debounce.into()));
-        settings.insert("lod".into(), SettingValue::Choice(if profile.sensor & 1 == 0 { 20 } else { 10 }));
-        for (id, _, mask) in SENSOR_TOGGLES {
-            settings.insert(id.into(), SettingValue::Bool(profile.sensor & mask != 0));
-        }
-        let types = io.button_types()?;
-        let buttons = button_slots().map(|(index, _)| io.button(index, types[2 + index as usize]))
-            .collect::<HubResult<Vec<_>>>()?;
-        Ok(DeviceState {
-            profile: ProfileState { active: profile.number, names: vec![] },
-            settings,
-            mouse: Some(MouseState {
-                stages: profile.stages(), active_stage: profile.active[io.slot()].into(),
-                buttons, macros: vec![], adaptive: None,
-            }),
-            keyboard: None,
-            lighting: BTreeMap::new(),
-            peq: None,
+        self.with_connection(|io| {
+            if io.wireless {
+                io.check_link()?;
+            }
+            let profile = io.profile()?;
+            let mut settings = BTreeMap::new();
+            let rates = io.rates()?;
+            if let Some(&rate) = RATES.get(rates[io.slot()] as usize) {
+                settings.insert("polling_rate".into(), SettingValue::Choice(rate));
+            }
+            settings.insert("debounce".into(), SettingValue::Num(profile.debounce.into()));
+            settings.insert("lod".into(), SettingValue::Choice(if profile.sensor & 1 == 0 { 20 } else { 10 }));
+            for (id, _, mask) in SENSOR_TOGGLES {
+                settings.insert(id.into(), SettingValue::Bool(profile.sensor & mask != 0));
+            }
+            let types = io.button_types()?;
+            let buttons = button_slots().map(|(index, _)| io.button(index, types[2 + index as usize]))
+                .collect::<HubResult<Vec<_>>>()?;
+            Ok(DeviceState {
+                profile: ProfileState { active: profile.number, names: vec![] },
+                settings,
+                mouse: Some(MouseState {
+                    stages: profile.stages(), active_stage: profile.active[io.slot()].into(),
+                    buttons, macros: vec![], adaptive: None,
+                }),
+                keyboard: None,
+                lighting: BTreeMap::new(),
+                peq: None,
+            })
         })
     }
 
     fn apply(&self, change: &Change) -> HubResult<()> {
-        let io = self.io.lock().unwrap_or_else(|p| p.into_inner());
-        match change {
+        self.with_connection(|io| match change {
             Change::DpiStages { stages, active } => io.set_dpi(&io.profile()?, stages, *active),
             Change::ActiveStage(active) => {
                 let profile = io.profile()?;
@@ -502,18 +557,51 @@ impl DeviceDriver for KeychronDriver {
             Change::Setting { id, value } => io.set_setting(id, value),
             Change::Button { slot, action } => io.set_button(*slot, action),
             _ => Err(HubError::Unsupported("Keychron M7")),
-        }
+        })
     }
 
     fn battery(&self) -> HubResult<Battery> {
-        let io = self.io.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(battery(&io.check_link()?))
+        self.with_connection(|io| Ok(battery(&io.check_link()?)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn reopens_a_stale_handle_and_retries_once() {
+        let mut connection = Some(1);
+        let attempts = Cell::new(0);
+        let result = with_reconnect(&mut connection, || Ok(2), |handle| {
+            attempts.set(attempts.get() + 1);
+            if *handle == 1 {
+                Err(HubError::Disconnected)
+            } else {
+                Ok(*handle)
+            }
+        });
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(connection, Some(2));
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn failed_retry_discards_handle_but_protocol_errors_keep_it() {
+        let mut connection = Some(1);
+        let error = with_reconnect(&mut connection, || Ok(2), |_| {
+            Err::<(), _>(HubError::Io("device handle lost".into()))
+        });
+        assert!(matches!(error, Err(HubError::Io(_))));
+        assert_eq!(connection, None);
+
+        let error = with_reconnect(&mut connection, || Ok(3), |_| {
+            Err::<(), _>(HubError::Protocol("unexpected reply".into()))
+        });
+        assert!(matches!(error, Err(HubError::Protocol(_))));
+        assert_eq!(connection, Some(3));
+    }
 
     #[test]
     fn classic_profile_and_dpi_frame() {
